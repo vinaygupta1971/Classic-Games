@@ -1,0 +1,329 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<title>Iron Balls Tilt Maze</title>
+<style>
+  :root { --bg: #ece7dd; --ink: #272c33; --muted: #6a7078; --btn: #ffffff; --line: #cdc5b4; --on: #2a7f62; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #14181d; --ink: #e8edf1; --muted: #8e99a3; --btn: #1f272e; --line: #35414b; --on: #4fb08a; }
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  body {
+    margin: 0; min-height: 100vh; background: var(--bg); color: var(--ink);
+    font-family: Georgia, "Times New Roman", serif;
+    display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 14px 10px 24px;
+    user-select: none; -webkit-user-select: none;
+  }
+  h1 { margin: 0; font-size: 1.6rem; }
+  .stats { display: flex; gap: 18px; color: var(--muted); font-size: 1rem; flex-wrap: wrap; justify-content: center; }
+  .stats b { color: var(--ink); }
+  .wrap { position: relative; width: min(96vw, 420px); }
+  canvas { width: 100%; aspect-ratio: 1; touch-action: none; border-radius: 50%; display: block; }
+  #start {
+    position: absolute; inset: 0; border-radius: 50%; background: rgba(15, 20, 26, .86);
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    gap: 12px; padding: 16%; text-align: center; color: #eef3f6;
+  }
+  #start p { margin: 0; font-size: .95rem; color: #c8d3da; }
+  #start.hide { display: none; }
+  #msg { min-height: 1.5em; font-size: 1.1rem; text-align: center; }
+  #sensor { font-size: .85rem; color: var(--muted); text-align: center; max-width: 420px; }
+  button {
+    font: 1rem Georgia, serif; padding: 10px 18px; border-radius: 8px;
+    border: 1px solid var(--line); background: var(--btn); color: var(--ink); cursor: pointer;
+  }
+  button.main { background: var(--on); color: #fff; border-color: var(--on); }
+  button.sel { background: var(--on); color: #fff; border-color: var(--on); }
+  button:focus-visible { outline: 3px solid var(--on); outline-offset: 2px; }
+  .btns { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; }
+</style>
+</head>
+<body>
+  <h1>Iron Balls Tilt Maze</h1>
+  <div class="stats">
+    <span>In hole: <b id="inhole">0</b>/4</span>
+    <span>Time: <b id="time">0:00</b></span>
+    <span>Best: <b id="best">-</b></span>
+  </div>
+  <div class="wrap">
+    <canvas id="c" width="400" height="400" aria-label="Circular maze with four iron balls"></canvas>
+    <div id="start">
+      <strong>Tilt your phone to roll the balls</strong>
+      <p>Hold it the way you want to play, then tap Start. That position becomes &ldquo;flat&rdquo;.</p>
+      <button class="main" id="go">Start with motion sensors</button>
+      <button id="nosensor">Play with touch / keys</button>
+    </div>
+  </div>
+  <div id="msg" aria-live="polite"></div>
+  <div class="btns">
+    <button id="l3">3 steps</button>
+    <button id="l4">4 steps</button>
+    <button id="rs">New game</button>
+    <button id="cal">Recalibrate</button>
+  </div>
+  <div id="sensor"></div>
+
+<script>
+(function () {
+  const cv = document.getElementById('c');
+  const ctx = cv.getContext('2d');
+  const CX = 200, CY = 200, RIM = 192, B = 9, TW = 4, GAPHALF = 2.1 * B, ALLOW = GAPHALF - B;
+  const HOLE = 16, ACC = 820, MAXTILT = 30;
+  const RADII = { 3: [150, 108, 66], 4: [156, 120, 84, 48] };
+  let N = 4, walls, balls, startT, elapsed, done, running = false;
+  let sensorOn = false, b0 = 0, g0 = 0, rawB = 0, rawG = 0, tilt = { x: 0, y: 0 };
+  let manual = { x: 0, y: 0 }, keys = {}, best = {};
+  const $ = id => document.getElementById(id);
+  const clampv = (v, a, b) => Math.max(a, Math.min(b, v));
+  const wrap = a => { while (a > Math.PI) a -= 2 * Math.PI; while (a < -Math.PI) a += 2 * Math.PI; return a; };
+  const fmt = s => Math.floor(s / 60) + ':' + String(Math.floor(s % 60)).padStart(2, '0');
+
+  function loadBest() {
+    try { best[N] = +localStorage.getItem('irontilt_best_' + N) || 0; } catch (e) { best[N] = 0; }
+    $('best').textContent = best[N] ? fmt(best[N]) : '-';
+  }
+
+  function newGame(n) {
+    if (n) N = n;
+    walls = RADII[N].map(r => ({ r, gap: 0 }));
+    let prev = Math.random() * 6.28;
+    walls.forEach(w => {
+      let g;
+      do { g = Math.random() * 6.28; } while (Math.abs(wrap(g - prev)) < 1.6);
+      w.gap = g; prev = g;
+    });
+    const rr = (walls[0].r + TW + B + RIM - TW - B) / 2;
+    const a0 = Math.random() * 6.28;
+    balls = [];
+    for (let k = 0; k < 4; k++) {
+      const a = a0 + k * 0.2;
+      balls.push({ x: rr * Math.cos(a), y: rr * Math.sin(a), vx: 0, vy: 0, lane: 0, cap: -1 });
+    }
+    startT = 0; elapsed = 0; done = false;
+    $('inhole').textContent = 0; $('time').textContent = '0:00';
+    $('msg').textContent = 'Roll all 4 balls into the centre hole';
+    $('l3').classList.toggle('sel', N === 3);
+    $('l4').classList.toggle('sel', N === 4);
+    loadBest();
+  }
+
+  function inGap(i, phi) {
+    const w = walls[i];
+    return Math.abs(wrap(phi - w.gap)) * w.r <= ALLOW;
+  }
+
+  function clampBall(b, d, lim) {
+    const nx = b.x / d, ny = b.y / d;
+    b.x = nx * lim; b.y = ny * lim;
+    const vr = b.vx * nx + b.vy * ny;
+    if (lim < d ? vr > 0 : vr < 0) { b.vx -= 1.3 * vr * nx; b.vy -= 1.3 * vr * ny; }
+  }
+
+  function stepBall(b, dt, gx, gy) {
+    b.vx += gx * ACC * dt; b.vy += gy * ACC * dt;
+    const damp = 1 - 0.9 * dt;
+    b.vx *= damp; b.vy *= damp;
+    const sp = Math.hypot(b.vx, b.vy);
+    if (sp > 320) { b.vx *= 320 / sp; b.vy *= 320 / sp; }
+    b.x += b.vx * dt; b.y += b.vy * dt;
+
+    for (let it = 0; it < 2; it++) {
+      let d = Math.hypot(b.x, b.y) || 0.001;
+      if (b.lane < N) {
+        const w = walls[b.lane], lim = w.r + TW + B;
+        if (d < lim) {
+          if (inGap(b.lane, Math.atan2(b.y, b.x))) { if (d < w.r) b.lane++; }
+          else clampBall(b, d, lim);
+        }
+      }
+      d = Math.hypot(b.x, b.y) || 0.001;
+      if (b.lane >= 1) {
+        const j = b.lane - 1, w = walls[j], lim = w.r - TW - B;
+        if (d > lim) {
+          if (inGap(j, Math.atan2(b.y, b.x))) { if (d > w.r) b.lane--; }
+          else clampBall(b, d, lim);
+        }
+      } else if (d > RIM - TW - B) {
+        clampBall(b, d, RIM - TW - B);
+      }
+    }
+    if (b.lane === N && Math.hypot(b.x, b.y) < HOLE) {
+      b.cap = 0;
+      try { if (navigator.vibrate) navigator.vibrate(40); } catch (e) {}
+    }
+  }
+
+  function collide() {
+    for (let i = 0; i < balls.length; i++) {
+      for (let j = i + 1; j < balls.length; j++) {
+        const a = balls[i], c = balls[j];
+        if (a.cap >= 0 || c.cap >= 0) continue;
+        const dx = c.x - a.x, dy = c.y - a.y, dist = Math.hypot(dx, dy);
+        if (dist > 0 && dist < 2 * B) {
+          const nx = dx / dist, ny = dy / dist, ov = (2 * B - dist) / 2;
+          a.x -= nx * ov; a.y -= ny * ov; c.x += nx * ov; c.y += ny * ov;
+          const rv = (c.vx - a.vx) * nx + (c.vy - a.vy) * ny;
+          if (rv < 0) {
+            const imp = -1.3 * rv / 2;
+            a.vx -= imp * nx; a.vy -= imp * ny; c.vx += imp * nx; c.vy += imp * ny;
+          }
+        }
+      }
+    }
+  }
+
+  // Convert device tilt into a screen-space gravity vector
+  function screenAngle() {
+    if (screen.orientation && typeof screen.orientation.angle === 'number') return screen.orientation.angle;
+    return typeof window.orientation === 'number' ? window.orientation : 0;
+  }
+  function readTilt() {
+    if (sensorOn) {
+      const gx = clampv((rawG - g0) / MAXTILT, -1, 1);
+      const gy = clampv((rawB - b0) / MAXTILT, -1, 1);
+      const a = (screenAngle() + 360) % 360;
+      if (a === 90) return { x: gy, y: -gx };
+      if (a === 270) return { x: -gy, y: gx };
+      if (a === 180) return { x: -gx, y: -gy };
+      return { x: gx, y: gy };
+    }
+    let kx = (keys.ArrowRight || keys.d ? 1 : 0) - (keys.ArrowLeft || keys.a ? 1 : 0);
+    let ky = (keys.ArrowDown || keys.s ? 1 : 0) - (keys.ArrowUp || keys.w ? 1 : 0);
+    return { x: clampv(manual.x + kx, -1, 1), y: clampv(manual.y + ky, -1, 1) };
+  }
+
+  function update(dt) {
+    if (!running || done) return;
+    tilt = readTilt();
+    if (!startT && Math.hypot(tilt.x, tilt.y) > 0.15) startT = performance.now();
+    if (startT) { elapsed = (performance.now() - startT) / 1000; $('time').textContent = fmt(elapsed); }
+    const sub = 4, h = dt / sub;
+    for (let s = 0; s < sub; s++) {
+      balls.forEach(b => { if (b.cap < 0) stepBall(b, h, tilt.x, tilt.y); });
+      collide();
+    }
+    let n = 0;
+    balls.forEach(b => { if (b.cap >= 0) { b.cap += dt / 0.25; n++; } });
+    $('inhole').textContent = n;
+    if (n === 4) {
+      done = true;
+      let t = 'Solved in ' + fmt(elapsed) + '!';
+      if (!best[N] || elapsed < best[N]) {
+        best[N] = elapsed; $('best').textContent = fmt(elapsed);
+        try { localStorage.setItem('irontilt_best_' + N, elapsed); } catch (e) {}
+        t += ' New best!';
+      }
+      $('msg').textContent = t;
+    }
+  }
+
+  function draw() {
+    ctx.clearRect(0, 0, 400, 400);
+    ctx.fillStyle = '#2b221c'; ctx.beginPath(); ctx.arc(CX, CY, RIM + 6, 0, 6.28); ctx.fill();
+    for (let i = 0; i <= N; i++) {
+      const outer = i === 0 ? RIM : walls[i - 1].r;
+      ctx.fillStyle = i % 2 ? '#4a3a2e' : '#3d3027';
+      ctx.beginPath(); ctx.arc(CX, CY, outer, 0, 6.28); ctx.fill();
+    }
+    ctx.fillStyle = '#000'; ctx.beginPath(); ctx.arc(CX, CY, HOLE + 3, 0, 6.28); ctx.fill();
+    ctx.strokeStyle = '#4fb08a'; ctx.lineWidth = 2; ctx.stroke();
+
+    ctx.lineCap = 'butt'; ctx.strokeStyle = '#8b97a3'; ctx.lineWidth = TW * 2;
+    ctx.beginPath(); ctx.arc(CX, CY, RIM, 0, 6.28); ctx.stroke();
+
+    walls.forEach(w => {
+      const ha = (GAPHALF + TW) / w.r;
+      ctx.lineCap = 'round'; ctx.lineWidth = TW * 2; ctx.strokeStyle = '#aab5c0';
+      ctx.beginPath(); ctx.arc(CX, CY, w.r, w.gap + ha, w.gap + 2 * Math.PI - ha); ctx.stroke();
+    });
+
+    balls.forEach(b => {
+      let x = CX + b.x, y = CY + b.y, r = B;
+      if (b.cap >= 0) {
+        const k = Math.min(1, b.cap);
+        x = CX + b.x * (1 - k); y = CY + b.y * (1 - k); r = B * (1 - k);
+        if (r < 0.5) return;
+      }
+      const g = ctx.createRadialGradient(x - r * 0.35, y - r * 0.4, r * 0.1, x, y, r);
+      g.addColorStop(0, '#f2f5f8'); g.addColorStop(0.5, '#8f99a3'); g.addColorStop(1, '#2d3238');
+      ctx.fillStyle = g; ctx.beginPath(); ctx.arc(x, y, r, 0, 6.28); ctx.fill();
+    });
+
+    // small tilt indicator
+    ctx.strokeStyle = 'rgba(255,255,255,.55)'; ctx.lineWidth = 2; ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.moveTo(CX, CY + 0); ctx.lineTo(CX + tilt.x * 14, CY + tilt.y * 14); ctx.stroke();
+  }
+
+  let last = performance.now();
+  function loop(now) {
+    update(Math.min(0.033, (now - last) / 1000)); last = now;
+    draw(); requestAnimationFrame(loop);
+  }
+
+  // ---- sensors ----
+  let sensorBound = false;
+  function onOrient(e) {
+    if (e.beta == null || e.gamma == null) return;
+    rawB = clampv(e.beta, -90, 90); rawG = e.gamma;
+    if (!sensorOn) { sensorOn = true; b0 = rawB; g0 = rawG; setSensorMsg(); }
+  }
+  function setSensorMsg() {
+    $('sensor').textContent = sensorOn
+      ? 'Motion sensor active. Tap Recalibrate to reset the flat position.'
+      : 'Touch mode: drag on the board to tilt it, or use arrow keys / WASD.';
+  }
+  function enableSensors() {
+    const begin = () => {
+      if (!sensorBound) { window.addEventListener('deviceorientation', onOrient); sensorBound = true; }
+      running = true; $('start').classList.add('hide');
+      $('sensor').textContent = 'Looking for motion sensor...';
+      setTimeout(() => {
+        if (!sensorOn) {
+          $('sensor').textContent = 'No motion data received. Sensors usually need HTTPS and a phone. Using touch / keys instead.';
+        }
+      }, 1500);
+    };
+    const DOE = window.DeviceOrientationEvent;
+    if (DOE && typeof DOE.requestPermission === 'function') {
+      DOE.requestPermission().then(s => {
+        if (s === 'granted') begin();
+        else { $('sensor').textContent = 'Motion permission denied. Using touch / keys instead.'; running = true; $('start').classList.add('hide'); }
+      }).catch(() => { running = true; $('start').classList.add('hide'); setSensorMsg(); });
+    } else begin();
+  }
+
+  $('go').addEventListener('click', enableSensors);
+  $('nosensor').addEventListener('click', () => { running = true; $('start').classList.add('hide'); setSensorMsg(); });
+  $('cal').addEventListener('click', () => {
+    if (sensorOn) { b0 = rawB; g0 = rawG; $('msg').textContent = 'Calibrated. Current position is now flat.'; }
+  });
+
+  // ---- touch / mouse fallback: drag to tilt ----
+  let dragId = null;
+  function setManual(e) {
+    const r = cv.getBoundingClientRect();
+    const x = ((e.clientX - r.left) / r.width - 0.5) * 2, y = ((e.clientY - r.top) / r.height - 0.5) * 2;
+    const m = Math.hypot(x, y) || 1, k = Math.min(1, m * 1.6) / m;
+    manual = { x: x * k, y: y * k };
+  }
+  cv.addEventListener('pointerdown', e => { dragId = e.pointerId; cv.setPointerCapture(dragId); setManual(e); });
+  cv.addEventListener('pointermove', e => { if (e.pointerId === dragId) setManual(e); });
+  const rel = () => { dragId = null; manual = { x: 0, y: 0 }; };
+  cv.addEventListener('pointerup', rel); cv.addEventListener('pointercancel', rel);
+  document.addEventListener('keydown', e => {
+    keys[e.key] = true;
+    if (e.key.startsWith('Arrow')) e.preventDefault();
+  });
+  document.addEventListener('keyup', e => { keys[e.key] = false; });
+
+  $('l3').addEventListener('click', () => newGame(3));
+  $('l4').addEventListener('click', () => newGame(4));
+  $('rs').addEventListener('click', () => newGame());
+  newGame(4); setSensorMsg();
+  requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>

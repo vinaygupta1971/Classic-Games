@@ -1,0 +1,254 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<title>Sky Guard</title>
+<style>
+  :root { --bg: #e8edf2; --ink: #1d2733; --muted: #5b6875; --btn: #ffffff; --line: #b9c4cf; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #10161d; --ink: #e6edf3; --muted: #8b99a6; --btn: #1c2630; --line: #33414f; }
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  body {
+    margin: 0; min-height: 100vh; background: var(--bg); color: var(--ink);
+    font-family: Georgia, "Times New Roman", serif;
+    display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 10px;
+    user-select: none; -webkit-user-select: none;
+  }
+  h1 { margin: 0; font-size: 1.4rem; }
+  canvas {
+    width: min(96vw, 420px); aspect-ratio: 2 / 3; border-radius: 10px;
+    border: 2px solid var(--line); touch-action: none; background: #0f2a4a;
+  }
+  #pad { display: flex; gap: 10px; width: min(96vw, 420px); }
+  #pad button {
+    flex: 1; padding: 18px 0; font: 700 1.2rem Georgia, serif; border-radius: 10px;
+    border: 1px solid var(--line); background: var(--btn); color: var(--ink); touch-action: none;
+  }
+  #pad button.on { background: #2a7f62; color: #fff; }
+  #pad button:focus-visible { outline: 3px solid #2a7f62; outline-offset: 2px; }
+  p { margin: 0; font-size: .9rem; color: var(--muted); text-align: center; }
+</style>
+</head>
+<body>
+  <h1>Sky Guard</h1>
+  <canvas id="c" width="400" height="600" aria-label="Sky Guard game"></canvas>
+  <div id="pad">
+    <button id="bl" aria-label="Move left">&#9664;</button>
+    <button id="bf" aria-label="Fire">FIRE</button>
+    <button id="br" aria-label="Move right">&#9654;</button>
+  </div>
+  <p>Arrow keys / A D to move, Space to fire. Don&rsquo;t let 5 troopers land.</p>
+
+<script>
+(function () {
+  const cv = document.getElementById('c');
+  const ctx = cv.getContext('2d');
+  const W = 400, H = 600, GROUND = H - 50;
+  const keys = { left: false, right: false, fire: false };
+  let gun, bullets, planes, troops, sparks, score, landed, over, started;
+  let spawnT, cool, t = 0, hi = 0;
+  try { hi = +localStorage.getItem('para_hi') || 0; } catch (e) {}
+
+  function reset() {
+    gun = { x: W / 2 };
+    bullets = []; planes = []; troops = []; sparks = [];
+    score = 0; landed = 0; over = false; spawnT = 1; cool = 0;
+  }
+  reset(); started = false;
+
+  function boom(x, y, col) {
+    for (let i = 0; i < 14; i++) {
+      const a = Math.random() * 6.28, s = 40 + Math.random() * 120;
+      sparks.push({ x, y, vx: Math.cos(a) * s, vy: Math.sin(a) * s, life: 0.5 + Math.random() * 0.4, col });
+    }
+  }
+
+  function update(dt) {
+    t += dt;
+    if (!started || over) return;
+    const sp = 230;
+    if (keys.left) gun.x -= sp * dt;
+    if (keys.right) gun.x += sp * dt;
+    gun.x = Math.max(22, Math.min(W - 22, gun.x));
+
+    cool -= dt;
+    if (keys.fire && cool <= 0) {
+      bullets.push({ x: gun.x, y: GROUND - 34 });
+      cool = 0.22;
+    }
+
+    spawnT -= dt;
+    if (spawnT <= 0) {
+      const fromLeft = Math.random() < 0.5;
+      planes.push({
+        x: fromLeft ? -40 : W + 40, y: 45 + Math.random() * 90,
+        vx: (fromLeft ? 1 : -1) * (80 + Math.random() * 60 + Math.min(score, 400) / 8),
+        drops: 1 + Math.floor(Math.random() * 3), dropT: 0.6 + Math.random()
+      });
+      spawnT = Math.max(1.1, 2.8 - score / 200);
+    }
+
+    planes.forEach(p => {
+      p.x += p.vx * dt;
+      p.dropT -= dt;
+      if (p.drops > 0 && p.dropT <= 0 && p.x > 30 && p.x < W - 30) {
+        troops.push({ x: p.x, y: p.y + 14, vy: 38 + Math.random() * 20, chute: true });
+        p.drops--; p.dropT = 0.7 + Math.random() * 0.9;
+      }
+    });
+    planes = planes.filter(p => p.x > -80 && p.x < W + 80);
+
+    bullets.forEach(b => b.y -= 520 * dt);
+    bullets = bullets.filter(b => b.y > -10);
+
+    troops.forEach(tr => {
+      if (tr.stand) return;
+      tr.y += tr.vy * dt;
+      if (tr.y >= GROUND - 14) {
+        tr.y = GROUND - 14; tr.stand = true; landed++;
+        if (landed >= 5) endGame();
+      }
+    });
+
+    // collisions
+    for (const b of bullets) {
+      for (const tr of troops) {
+        if (!tr.dead && !tr.stand && Math.abs(b.x - tr.x) < 14 && b.y > tr.y - 30 && b.y < tr.y + 12) {
+          tr.dead = true; b.hit = true; score += 10; boom(tr.x, tr.y, '#ffd166');
+        }
+      }
+      for (const p of planes) {
+        if (!p.dead && Math.abs(b.x - p.x) < 28 && Math.abs(b.y - p.y) < 14) {
+          p.dead = true; b.hit = true; score += 25; boom(p.x, p.y, '#ff7a59');
+        }
+      }
+    }
+    bullets = bullets.filter(b => !b.hit);
+    troops = troops.filter(tr => !tr.dead);
+    planes = planes.filter(p => !p.dead);
+
+    sparks.forEach(s => { s.x += s.vx * dt; s.y += s.vy * dt; s.vy += 200 * dt; s.life -= dt; });
+    sparks = sparks.filter(s => s.life > 0);
+  }
+
+  function endGame() {
+    over = true;
+    if (score > hi) {
+      hi = score;
+      try { localStorage.setItem('para_hi', hi); } catch (e) {}
+    }
+  }
+
+  function drawHeli(p) {
+    const d = p.vx > 0 ? 1 : -1;
+    ctx.save(); ctx.translate(p.x, p.y); ctx.scale(d, 1);
+    ctx.fillStyle = '#7a8b5c';
+    ctx.beginPath(); ctx.ellipse(0, 0, 22, 11, 0, 0, 6.28); ctx.fill();
+    ctx.fillRect(-36, -3, 18, 5);
+    ctx.fillStyle = '#bfe3f5';
+    ctx.beginPath(); ctx.ellipse(10, -2, 8, 6, 0, 0, 6.28); ctx.fill();
+    ctx.strokeStyle = '#ddd'; ctx.lineWidth = 2;
+    const r = 30 * Math.cos(t * 40);
+    ctx.beginPath(); ctx.moveTo(-r, -13); ctx.lineTo(r, -13); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(0, -11); ctx.lineTo(0, -13); ctx.stroke();
+    ctx.restore();
+  }
+
+  function drawTrooper(tr) {
+    ctx.save(); ctx.translate(tr.x, tr.y);
+    if (!tr.stand) {
+      ctx.fillStyle = '#f2f2f2';
+      ctx.beginPath(); ctx.arc(0, -24, 16, Math.PI, 0); ctx.fill();
+      ctx.strokeStyle = '#ddd'; ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(-16, -24); ctx.lineTo(-3, -4); ctx.moveTo(16, -24); ctx.lineTo(3, -4); ctx.stroke();
+    }
+    ctx.fillStyle = '#5c6b3a'; ctx.fillRect(-4, -5, 8, 10);
+    ctx.fillStyle = '#f0c8a0'; ctx.beginPath(); ctx.arc(0, -8, 3.5, 0, 6.28); ctx.fill();
+    ctx.fillStyle = '#3d4a28'; ctx.fillRect(-4, 5, 3, 7); ctx.fillRect(1, 5, 3, 7);
+    ctx.restore();
+  }
+
+  function draw() {
+    const g = ctx.createLinearGradient(0, 0, 0, H);
+    g.addColorStop(0, '#0f2a4a'); g.addColorStop(1, '#4b7fa8');
+    ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+    ctx.fillStyle = '#35502d'; ctx.fillRect(0, GROUND, W, H - GROUND);
+    ctx.fillStyle = '#2a4023'; ctx.fillRect(0, GROUND, W, 4);
+
+    planes.forEach(drawHeli);
+    troops.forEach(drawTrooper);
+
+    ctx.fillStyle = '#ffe9a8';
+    bullets.forEach(b => ctx.fillRect(b.x - 2, b.y - 8, 4, 12));
+    sparks.forEach(s => { ctx.globalAlpha = Math.max(0, s.life * 1.6); ctx.fillStyle = s.col; ctx.fillRect(s.x, s.y, 3, 3); });
+    ctx.globalAlpha = 1;
+
+    // gun
+    ctx.fillStyle = '#555f6b'; ctx.fillRect(gun.x - 20, GROUND - 14, 40, 14);
+    ctx.fillStyle = '#7d8a99'; ctx.fillRect(gun.x - 12, GROUND - 24, 24, 10);
+    ctx.fillStyle = '#9aa7b6'; ctx.fillRect(gun.x - 3, GROUND - 38, 6, 16);
+
+    // HUD
+    ctx.fillStyle = '#fff'; ctx.font = '700 16px Georgia, serif'; ctx.textAlign = 'left';
+    ctx.fillText('Score ' + score, 12, 24);
+    ctx.textAlign = 'right';
+    ctx.fillText('Landed ' + landed + '/5', W - 12, 24);
+    ctx.textAlign = 'center'; ctx.font = '12px Georgia, serif'; ctx.fillStyle = '#cfe0ee';
+    ctx.fillText('Best ' + hi, W / 2, 24);
+
+    if (!started || over) {
+      ctx.fillStyle = 'rgba(8,16,28,.72)'; ctx.fillRect(0, 0, W, H);
+      ctx.fillStyle = '#fff'; ctx.textAlign = 'center';
+      ctx.font = '700 32px Georgia, serif';
+      ctx.fillText(over ? 'Game Over' : 'Sky Guard', W / 2, H / 2 - 40);
+      ctx.font = '18px Georgia, serif';
+      if (over) ctx.fillText('Score ' + score + '   Best ' + hi, W / 2, H / 2 - 6);
+      ctx.fillText(over ? 'Tap or press Space to retry' : 'Tap or press Space to start', W / 2, H / 2 + 30);
+      if (!over) {
+        ctx.font = '14px Georgia, serif'; ctx.fillStyle = '#cfe0ee';
+        ctx.fillText('Shoot troopers and helicopters.', W / 2, H / 2 + 62);
+        ctx.fillText('5 landed troopers = game over.', W / 2, H / 2 + 84);
+      }
+    }
+  }
+
+  let last = performance.now();
+  function loop(now) {
+    const dt = Math.min(0.05, (now - last) / 1000); last = now;
+    update(dt); draw();
+    requestAnimationFrame(loop);
+  }
+  requestAnimationFrame(loop);
+
+  function startOrRestart() {
+    if (!started) { started = true; return; }
+    if (over) { reset(); started = true; }
+  }
+
+  const map = { ArrowLeft: 'left', a: 'left', A: 'left', ArrowRight: 'right', d: 'right', D: 'right', ' ': 'fire' };
+  document.addEventListener('keydown', e => {
+    if (map[e.key]) {
+      e.preventDefault();
+      if (e.key === ' ' && (!started || over)) startOrRestart();
+      keys[map[e.key]] = true;
+    }
+  });
+  document.addEventListener('keyup', e => { if (map[e.key]) keys[map[e.key]] = false; });
+
+  function bind(id, k) {
+    const b = document.getElementById(id);
+    const on = e => { e.preventDefault(); keys[k] = true; b.classList.add('on'); if (k === 'fire') startOrRestart(); };
+    const off = e => { e.preventDefault(); keys[k] = false; b.classList.remove('on'); };
+    b.addEventListener('pointerdown', on);
+    ['pointerup', 'pointercancel', 'pointerleave'].forEach(ev => b.addEventListener(ev, off));
+    b.addEventListener('contextmenu', e => e.preventDefault());
+  }
+  bind('bl', 'left'); bind('br', 'right'); bind('bf', 'fire');
+  cv.addEventListener('pointerdown', startOrRestart);
+  window.addEventListener('blur', () => { keys.left = keys.right = keys.fire = false; });
+})();
+</script>
+</body>
+</html>

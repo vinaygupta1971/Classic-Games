@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Classic Games">
+<title>Classic Games</title>
+<style>
+  :root {
+    --bg: #f1ede4; --card: #ffffff; --ink: #232b33; --muted: #6a7480;
+    --line: #d6cfbf; --accent: #2a7f62;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #12171c; --card: #1c242b; --ink: #e8eef2; --muted: #92a0ab;
+      --line: #313d47; --accent: #4fb08a;
+    }
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html { -webkit-text-size-adjust: 100%; }
+  body {
+    margin: 0; background: var(--bg); color: var(--ink);
+    font-family: -apple-system, BlinkMacSystemFont, Georgia, "Times New Roman", serif;
+    padding: max(18px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right))
+             max(28px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
+  }
+  main { max-width: 720px; margin: 0 auto; }
+  h1 { margin: 6px 0 4px; font-size: 2rem; }
+  #status { color: var(--muted); font-size: .9rem; margin: 0 0 14px; }
+  #q {
+    width: 100%; font-size: 1rem; padding: 12px 14px; border-radius: 12px;
+    border: 1px solid var(--line); background: var(--card); color: var(--ink);
+    margin-bottom: 14px; -webkit-appearance: none; appearance: none;
+  }
+  ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+  @media (min-width: 560px) { ul { grid-template-columns: 1fr 1fr; } }
+  a.item {
+    display: flex; flex-direction: column; gap: 2px; min-height: 64px; justify-content: center;
+    padding: 14px 16px; border-radius: 14px; background: var(--card);
+    border: 1px solid var(--line); color: var(--ink); text-decoration: none;
+  }
+  a.item:active { background: var(--accent); color: #fff; }
+  a.item:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+  .t { font-size: 1.1rem; font-weight: 600; }
+  .f { font-size: .8rem; color: var(--muted); word-break: break-all; }
+  a.item:active .f { color: #e6f4ee; }
+  #empty { color: var(--muted); text-align: center; padding: 24px 8px; display: none; }
+  footer { margin-top: 22px; color: var(--muted); font-size: .8rem; text-align: center; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Classic Games</h1>
+  <p id="status">Looking for pages...</p>
+  <input id="q" type="search" placeholder="Search" aria-label="Search pages" autocomplete="off" autocapitalize="off">
+  <ul id="list"></ul>
+  <div id="empty">No pages found.</div>
+  <footer>Tip: in Safari tap Share, then Add to Home Screen, to open this like an app.</footer>
+</main>
+
+<script>
+(function () {
+  // Fallback list. Browsers cannot read a folder on their own, so if automatic
+  // discovery fails (e.g. a plain static host), add your file names here.
+  var MANUAL = [
+    'tic-tac-toe.html',
+    'hangman.html',
+    'sky-guard.html',
+    'sliding-puzzle.html',
+    'iron-balls-maze.html',
+    'iron-balls-tilt.html'
+  ];
+
+  var listEl = document.getElementById('list');
+  var statusEl = document.getElementById('status');
+  var emptyEl = document.getElementById('empty');
+  var qEl = document.getElementById('q');
+  var files = {};   // name -> title
+  var sources = [];
+
+  function isPage(name) {
+    return /\.html?$/i.test(name) && !/^index\.html?$/i.test(name) && name.indexOf('/') === -1;
+  }
+  function pretty(name) {
+    return name.replace(/\.html?$/i, '').replace(/[-_]+/g, ' ')
+      .replace(/\b\w/g, function (c) { return c.toUpperCase(); });
+  }
+  function add(name) {
+    if (isPage(name) && !(name in files)) files[name] = pretty(name);
+  }
+  function baseUrl() { return location.href.replace(/[?#].*$/, '').replace(/[^\/]*$/, ''); }
+
+  // 1) Server directory listing (Apache/nginx autoindex, python -m http.server, etc.)
+  function fromListing() {
+    return fetch(baseUrl(), { cache: 'no-store' }).then(function (r) {
+      if (!r.ok) throw new Error('no listing');
+      return r.text();
+    }).then(function (html) {
+      var doc = new DOMParser().parseFromString(html, 'text/html');
+      var found = 0;
+      doc.querySelectorAll('a[href]').forEach(function (a) {
+        var h = a.getAttribute('href').split('?')[0].split('#')[0];
+        if (/^(https?:)?\/\//i.test(h) || h.charAt(0) === '/' || h.indexOf('..') === 0) return;
+        try { h = decodeURIComponent(h); } catch (e) {}
+        if (isPage(h)) { add(h); found++; }
+      });
+      if (found) sources.push('directory listing');
+    }).catch(function () {});
+  }
+
+  // 2) GitHub Pages: ask the GitHub API which files are in this folder
+  function fromGitHub() {
+    var host = location.hostname;
+    if (!/\.github\.io$/i.test(host)) return Promise.resolve();
+    var user = host.split('.')[0];
+    var parts = location.pathname.split('/').filter(Boolean);
+    if (parts.length && /\.[a-z0-9]+$/i.test(parts[parts.length - 1])) parts.pop();
+    var repo = parts.length ? parts.shift() : user + '.github.io';
+    var url = 'https://api.github.com/repos/' + user + '/' + repo + '/contents/' + parts.join('/');
+    return fetch(url).then(function (r) {
+      if (!r.ok) throw new Error('api');
+      return r.json();
+    }).then(function (items) {
+      var found = 0;
+      items.forEach(function (it) { if (it.type === 'file' && isPage(it.name)) { add(it.name); found++; } });
+      if (found) sources.push('GitHub');
+    }).catch(function () {});
+  }
+
+  // 3) Manual list
+  function fromManual() {
+    MANUAL.forEach(add);
+    sources.push('built-in list');
+  }
+
+  // Read each page's <title> for a nicer name (works when served over http/https)
+  function loadTitles() {
+    if (!/^https?:$/.test(location.protocol)) return Promise.resolve();
+    return Promise.all(Object.keys(files).map(function (name) {
+      return fetch(encodeURI(name)).then(function (r) {
+        if (!r.ok) throw new Error('x');
+        return r.text();
+      }).then(function (t) {
+        var m = t.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+        if (m && m[1].trim()) files[name] = m[1].trim();
+      }).catch(function () { delete_if_missing(name); });
+    }));
+  }
+  // Drop manual entries that turn out not to exist on the server
+  function delete_if_missing(name) {
+    if (sources.indexOf('directory listing') === -1 && sources.indexOf('GitHub') === -1) {
+      fetch(encodeURI(name), { method: 'HEAD' }).then(function (r) {
+        if (!r.ok) { delete files[name]; render(); }
+      }).catch(function () {});
+    }
+  }
+
+  function esc(s) {
+    return String(s).replace(/[&<>"]/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c];
+    });
+  }
+
+  function render() {
+    var q = qEl.value.trim().toLowerCase();
+    var names = Object.keys(files).sort(function (a, b) {
+      return files[a].toLowerCase() < files[b].toLowerCase() ? -1 : 1;
+    }).filter(function (n) {
+      return !q || n.toLowerCase().indexOf(q) > -1 || files[n].toLowerCase().indexOf(q) > -1;
+    });
+    listEl.innerHTML = names.map(function (n) {
+      return '<li><a class="item" href="' + esc(encodeURI(n)) + '"><span class="t">' + esc(files[n]) +
+             '</span><span class="f">' + esc(n) + '</span></a></li>';
+    }).join('');
+    emptyEl.style.display = names.length ? 'none' : 'block';
+    var total = Object.keys(files).length;
+    statusEl.textContent = total + ' page' + (total === 1 ? '' : 's') + ' (source: ' + sources.join(' + ') + ')';
+  }
+
+  qEl.addEventListener('input', render);
+
+  fromListing().then(fromGitHub).then(function () {
+    if (!Object.keys(files).length) fromManual();
+    else MANUAL.forEach(add); // keep known files too
+    render();
+    return loadTitles();
+  }).then(render);
+})();
+</script>
+</body>
+</html>

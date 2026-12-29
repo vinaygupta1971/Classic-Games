@@ -1,0 +1,205 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>15 Puzzle</title>
+<style>
+  :root {
+    --bg: #f1ede4;
+    --ink: #232b33;
+    --muted: #66717b;
+    --frame: #3b4a57;
+    --tile: #f7c873;
+    --tile-ok: #8fd1a8;
+    --tile-ink: #2b2111;
+    --btn: #ffffff;
+    --line: #cfc8b8;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #151b20;
+      --ink: #e8eef2;
+      --muted: #92a0ab;
+      --frame: #2a353e;
+      --tile: #d9a441;
+      --tile-ok: #4fa77a;
+      --tile-ink: #17120a;
+      --btn: #202a31;
+      --line: #36444f;
+    }
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  body {
+    margin: 0; min-height: 100vh; background: var(--bg); color: var(--ink);
+    font-family: Georgia, "Times New Roman", serif;
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    gap: 16px; padding: 16px;
+  }
+  h1 { margin: 0; font-size: 1.8rem; }
+  .stats { display: flex; gap: 22px; color: var(--muted); font-size: 1rem; flex-wrap: wrap; justify-content: center; }
+  .stats b { color: var(--ink); }
+  #board {
+    position: relative; width: min(92vw, 380px); aspect-ratio: 1;
+    background: var(--frame); border-radius: 14px; padding: 8px;
+  }
+  .tile {
+    position: absolute; width: calc((100% - 16px) / 4 - 8px); height: calc((100% - 16px) / 4 - 8px);
+    margin: 4px; border: 0; border-radius: 8px; background: var(--tile); color: var(--tile-ink);
+    font: 700 clamp(1.5rem, 8vw, 2.2rem) Georgia, serif; cursor: pointer;
+    transition: left .14s ease, top .14s ease, background .2s;
+    box-shadow: 0 2px 0 rgba(0,0,0,.25);
+  }
+  .tile.ok { background: var(--tile-ok); }
+  .tile:focus-visible { outline: 3px solid #fff; outline-offset: 1px; }
+  #msg { min-height: 1.6em; font-size: 1.15rem; text-align: center; }
+  button.ctl {
+    font: 1rem Georgia, serif; padding: 10px 22px; border-radius: 8px;
+    border: 1px solid var(--line); background: var(--btn); color: var(--ink); cursor: pointer;
+  }
+  button.ctl:focus-visible { outline: 3px solid #2a7f62; outline-offset: 2px; }
+  p { margin: 0; font-size: .9rem; color: var(--muted); text-align: center; }
+</style>
+</head>
+<body>
+  <h1>15 Puzzle</h1>
+  <div class="stats">
+    <span>Moves: <b id="moves">0</b></span>
+    <span>Time: <b id="time">0:00</b></span>
+    <span>Best: <b id="best">-</b></span>
+  </div>
+  <div id="board" role="grid" aria-label="Sliding puzzle board"></div>
+  <div id="msg" aria-live="polite"></div>
+  <button class="ctl" id="shuffle">New game</button>
+  <p>Tap a tile (or use arrow keys) to slide it into the empty space.</p>
+
+<script>
+(function () {
+  const N = 4;
+  const boardEl = document.getElementById('board');
+  const movesEl = document.getElementById('moves');
+  const timeEl = document.getElementById('time');
+  const bestEl = document.getElementById('best');
+  const msgEl = document.getElementById('msg');
+  let grid, moves, startTime, timer, solved, best = 0;
+  const tiles = {};
+
+  try { best = +localStorage.getItem('p15_best') || 0; } catch (e) {}
+  if (best) bestEl.textContent = best;
+
+  for (let n = 1; n < N * N; n++) {
+    const b = document.createElement('button');
+    b.className = 'tile';
+    b.textContent = n;
+    b.addEventListener('click', () => tapTile(n));
+    boardEl.appendChild(b);
+    tiles[n] = b;
+  }
+
+  // grid[i] = tile number at position i, 0 = empty
+  function posOf(n) { return grid.indexOf(n); }
+
+  function layout() {
+    const size = 100 / N;
+    for (let n = 1; n < N * N; n++) {
+      const i = posOf(n), r = Math.floor(i / N), c = i % N;
+      const t = tiles[n];
+      t.style.left = 'calc(8px + (100% - 16px) * ' + (c / N) + ')';
+      t.style.top = 'calc(8px + (100% - 16px) * ' + (r / N) + ')';
+      t.classList.toggle('ok', grid[i] === i + 1);
+    }
+  }
+
+  function isSolved() {
+    for (let i = 0; i < N * N - 1; i++) if (grid[i] !== i + 1) return false;
+    return true;
+  }
+
+  // Slide the whole row/column segment between the tile and the empty slot
+  function tapTile(n) {
+    if (solved) return;
+    const i = posOf(n), e = posOf(0);
+    const ri = Math.floor(i / N), ci = i % N, re = Math.floor(e / N), ce = e % N;
+    if (ri !== re && ci !== ce) return;
+    let step;
+    if (ri === re) step = ce > ci ? 1 : -1; else step = re > ri ? N : -N;
+    let k = e;
+    let count = 0;
+    while (k !== i) { grid[k] = grid[k - step]; k -= step; count++; }
+    grid[i] = 0;
+    afterMove(count);
+  }
+
+  function moveEmpty(dr, dc) {
+    if (solved) return;
+    const e = posOf(0), r = Math.floor(e / N) + dr, c = (e % N) + dc;
+    if (r < 0 || r >= N || c < 0 || c >= N) return;
+    const j = r * N + c;
+    grid[e] = grid[j]; grid[j] = 0;
+    afterMove(1);
+  }
+
+  function afterMove(count) {
+    if (!startTime) {
+      startTime = Date.now();
+      timer = setInterval(tick, 500);
+    }
+    moves += count; // each tile slid counts as one move
+    movesEl.textContent = moves;
+    layout();
+    if (isSolved()) win();
+  }
+
+  function tick() {
+    const s = Math.floor((Date.now() - startTime) / 1000);
+    timeEl.textContent = Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
+  }
+
+  function win() {
+    solved = true;
+    clearInterval(timer); tick();
+    let txt = 'Solved in ' + moves + ' moves!';
+    if (!best || moves < best) {
+      best = moves; bestEl.textContent = best;
+      try { localStorage.setItem('p15_best', best); } catch (e) {}
+      txt += ' New best!';
+    }
+    msgEl.textContent = txt;
+  }
+
+  // Shuffle by making random legal moves from the solved state, so it is always solvable
+  function newGame() {
+    clearInterval(timer);
+    grid = [];
+    for (let i = 1; i < N * N; i++) grid.push(i);
+    grid.push(0);
+    let prev = -1;
+    for (let s = 0; s < 300; s++) {
+      const e = grid.indexOf(0), r = Math.floor(e / N), c = e % N;
+      const opts = [];
+      if (r > 0) opts.push(e - N);
+      if (r < N - 1) opts.push(e + N);
+      if (c > 0) opts.push(e - 1);
+      if (c < N - 1) opts.push(e + 1);
+      const choices = opts.filter(o => o !== prev);
+      const j = choices[Math.floor(Math.random() * choices.length)];
+      grid[e] = grid[j]; grid[j] = 0; prev = e;
+    }
+    if (isSolved()) return newGame();
+    moves = 0; startTime = 0; solved = false;
+    movesEl.textContent = 0; timeEl.textContent = '0:00';
+    msgEl.textContent = 'Arrange tiles 1 to 15 in order';
+    layout();
+  }
+
+  document.addEventListener('keydown', e => {
+    // Arrow moves the tile in that direction into the empty slot
+    const d = { ArrowUp: [1, 0], ArrowDown: [-1, 0], ArrowLeft: [0, 1], ArrowRight: [0, -1] }[e.key];
+    if (d) { e.preventDefault(); moveEmpty(d[0], d[1]); }
+  });
+  document.getElementById('shuffle').addEventListener('click', newGame);
+  newGame();
+})();
+</script>
+</body>
+</html>

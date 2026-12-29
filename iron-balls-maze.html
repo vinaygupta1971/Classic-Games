@@ -1,0 +1,274 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<title>Iron Balls Maze</title>
+<style>
+  :root { --bg: #ece7dd; --ink: #272c33; --muted: #6a7078; --btn: #ffffff; --line: #cdc5b4; --on: #2a7f62; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #14181d; --ink: #e8edf1; --muted: #8e99a3; --btn: #1f272e; --line: #35414b; --on: #4fb08a; }
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  body {
+    margin: 0; min-height: 100vh; background: var(--bg); color: var(--ink);
+    font-family: Georgia, "Times New Roman", serif;
+    display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 14px 10px 24px;
+  }
+  h1 { margin: 0; font-size: 1.6rem; }
+  .stats { display: flex; gap: 18px; color: var(--muted); font-size: 1rem; flex-wrap: wrap; justify-content: center; }
+  .stats b { color: var(--ink); }
+  canvas { width: min(96vw, 420px); aspect-ratio: 1; touch-action: none; border-radius: 50%; }
+  #msg { min-height: 1.5em; font-size: 1.1rem; text-align: center; }
+  .btns { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; }
+  .btns button {
+    font: 1rem Georgia, serif; padding: 10px 18px; border-radius: 8px;
+    border: 1px solid var(--line); background: var(--btn); color: var(--ink); cursor: pointer;
+  }
+  .btns button.sel { background: var(--on); color: #fff; border-color: var(--on); }
+  .btns button:focus-visible { outline: 3px solid var(--on); outline-offset: 2px; }
+  p { margin: 0; font-size: .9rem; color: var(--muted); text-align: center; max-width: 420px; }
+</style>
+</head>
+<body>
+  <h1>Iron Balls Maze</h1>
+  <div class="stats">
+    <span>In hole: <b id="inhole">0</b>/4</span>
+    <span>Turns: <b id="turns">0</b></span>
+    <span>Time: <b id="time">0:00</b></span>
+    <span>Best: <b id="best">-</b></span>
+  </div>
+  <canvas id="c" width="400" height="400" aria-label="Circular maze with four iron balls"></canvas>
+  <div id="msg" aria-live="polite"></div>
+  <div class="btns">
+    <button id="l3">3 steps</button>
+    <button id="l4">4 steps</button>
+    <button id="rs">New game</button>
+  </div>
+  <p>Balls roll down and toward the centre. Drag any ring to turn it and line its gap up with the balls. Keys: Up/Down pick a ring, Left/Right turn it.</p>
+
+<script>
+(function () {
+  const cv = document.getElementById('c');
+  const ctx = cv.getContext('2d');
+  const CX = 200, CY = 200, RIM = 192, B = 9, TW = 4, GAPHALF = 2.1 * B, ALLOW = GAPHALF - B;
+  const HOLE = 16, PULL = 700, DOWN = 420;
+  const RADII = { 3: [150, 108, 66], 4: [156, 120, 84, 48] };
+  let N = 4, walls, balls, sel, turns, startT, elapsed, done, dragging = null;
+  let best = {};
+  const $ = id => document.getElementById(id);
+
+  function loadBest() {
+    try { best[N] = +localStorage.getItem('iron_best_' + N) || 0; } catch (e) { best[N] = 0; }
+    $('best').textContent = best[N] ? fmt(best[N]) : '-';
+  }
+  function fmt(s) { return Math.floor(s / 60) + ':' + String(Math.floor(s % 60)).padStart(2, '0'); }
+  const wrap = a => { while (a > Math.PI) a -= 2 * Math.PI; while (a < -Math.PI) a += 2 * Math.PI; return a; };
+
+  function newGame(n) {
+    if (n) N = n;
+    walls = RADII[N].map(r => ({ r, rot: 0, gap: 0 }));
+    let prev = Math.random() * 6.28;
+    walls.forEach(w => {
+      let g;
+      do { g = Math.random() * 6.28; } while (Math.abs(wrap(g - prev)) < 0.9);
+      w.gap = g; prev = g;
+    });
+    const rr = (walls[0].r + TW + B + RIM - TW - B) / 2;
+    balls = [];
+    for (let k = 0; k < 4; k++) {
+      const a = -Math.PI / 2 + (k - 1.5) * 0.17;
+      balls.push({ x: rr * Math.cos(a), y: rr * Math.sin(a), vx: 0, vy: 0, lane: 0, cap: -1 });
+    }
+    sel = 0; turns = 0; startT = 0; elapsed = 0; done = false;
+    $('inhole').textContent = 0; $('turns').textContent = 0; $('time').textContent = '0:00';
+    $('msg').textContent = 'Get all 4 balls into the centre hole';
+    $('l3').classList.toggle('sel', N === 3);
+    $('l4').classList.toggle('sel', N === 4);
+    loadBest();
+  }
+
+  function inGap(i, phi) {
+    const w = walls[i];
+    return Math.abs(wrap(phi - (w.rot + w.gap))) * w.r <= ALLOW;
+  }
+
+  function clamp(b, d, lim) {
+    const nx = b.x / d, ny = b.y / d;
+    b.x = nx * lim; b.y = ny * lim;
+    const vr = b.vx * nx + b.vy * ny;
+    const want = lim < d ? vr > 0 : vr < 0;
+    if (want) { b.vx -= (1.2) * vr * nx; b.vy -= (1.2) * vr * ny; }
+  }
+
+  function stepBall(b, dt) {
+    let d = Math.hypot(b.x, b.y) || 0.001;
+    b.vx += (-PULL * b.x / d) * dt;
+    b.vy += (-PULL * b.y / d + DOWN) * dt;
+    const damp = 1 - 1.3 * dt;
+    b.vx *= damp; b.vy *= damp;
+    const sp = Math.hypot(b.vx, b.vy);
+    if (sp > 420) { b.vx *= 420 / sp; b.vy *= 420 / sp; }
+    b.x += b.vx * dt; b.y += b.vy * dt;
+
+    for (let it = 0; it < 2; it++) {
+      d = Math.hypot(b.x, b.y) || 0.001;
+      const phi = Math.atan2(b.y, b.x);
+      if (b.lane < N) {
+        const w = walls[b.lane], lim = w.r + TW + B;
+        if (d < lim) {
+          if (inGap(b.lane, phi)) { if (d < w.r) b.lane++; }
+          else clamp(b, d, lim);
+        }
+      }
+      d = Math.hypot(b.x, b.y) || 0.001;
+      if (b.lane >= 1) {
+        const j = b.lane - 1, w = walls[j], lim = w.r - TW - B;
+        if (d > lim) {
+          if (inGap(j, Math.atan2(b.y, b.x))) { if (d > w.r) b.lane--; }
+          else clamp(b, d, lim);
+        }
+      } else if (d > RIM - TW - B) {
+        clamp(b, d, RIM - TW - B);
+      }
+    }
+    d = Math.hypot(b.x, b.y);
+    if (b.lane === N && d < HOLE) b.cap = 0;
+  }
+
+  function collide() {
+    for (let i = 0; i < balls.length; i++) {
+      for (let j = i + 1; j < balls.length; j++) {
+        const a = balls[i], c = balls[j];
+        if (a.cap >= 0 || c.cap >= 0) continue;
+        const dx = c.x - a.x, dy = c.y - a.y, dist = Math.hypot(dx, dy);
+        if (dist > 0 && dist < 2 * B) {
+          const nx = dx / dist, ny = dy / dist, ov = (2 * B - dist) / 2;
+          a.x -= nx * ov; a.y -= ny * ov; c.x += nx * ov; c.y += ny * ov;
+          const rv = (c.vx - a.vx) * nx + (c.vy - a.vy) * ny;
+          if (rv < 0) {
+            const imp = -(1.3) * rv / 2;
+            a.vx -= imp * nx; a.vy -= imp * ny; c.vx += imp * nx; c.vy += imp * ny;
+          }
+        }
+      }
+    }
+  }
+
+  function update(dt) {
+    if (done) return;
+    if (startT) { elapsed = (performance.now() - startT) / 1000; $('time').textContent = fmt(elapsed); }
+    const sub = 4, h = dt / sub;
+    for (let s = 0; s < sub; s++) {
+      balls.forEach(b => { if (b.cap < 0) stepBall(b, h); });
+      collide();
+    }
+    let n = 0;
+    balls.forEach(b => {
+      if (b.cap >= 0) { b.cap += dt / 0.25; n++; }
+    });
+    $('inhole').textContent = n;
+    if (n === 4 && !done) {
+      done = true;
+      let t = 'Solved in ' + fmt(elapsed) + ' with ' + turns + ' turns!';
+      if (!best[N] || elapsed < best[N]) {
+        best[N] = elapsed; $('best').textContent = fmt(elapsed);
+        try { localStorage.setItem('iron_best_' + N, elapsed); } catch (e) {}
+        t += ' New best!';
+      }
+      $('msg').textContent = t;
+    }
+  }
+
+  function draw() {
+    ctx.clearRect(0, 0, 400, 400);
+    // floor
+    ctx.fillStyle = '#2b221c'; ctx.beginPath(); ctx.arc(CX, CY, RIM + 6, 0, 6.28); ctx.fill();
+    for (let i = 0; i <= N; i++) {
+      const outer = i === 0 ? RIM : walls[i - 1].r;
+      ctx.fillStyle = i % 2 ? '#4a3a2e' : '#3d3027';
+      ctx.beginPath(); ctx.arc(CX, CY, outer, 0, 6.28); ctx.fill();
+    }
+    // hole
+    ctx.fillStyle = '#000'; ctx.beginPath(); ctx.arc(CX, CY, HOLE + 3, 0, 6.28); ctx.fill();
+    ctx.strokeStyle = '#4fb08a'; ctx.lineWidth = 2; ctx.stroke();
+
+    // rim
+    ctx.lineCap = 'butt'; ctx.strokeStyle = '#8b97a3'; ctx.lineWidth = TW * 2;
+    ctx.beginPath(); ctx.arc(CX, CY, RIM, 0, 6.28); ctx.stroke();
+
+    // walls with gaps
+    walls.forEach((w, i) => {
+      const a = w.rot + w.gap, ha = (GAPHALF + TW) / w.r;
+      ctx.lineCap = 'round'; ctx.lineWidth = TW * 2;
+      ctx.strokeStyle = i === sel ? '#ffd166' : '#aab5c0';
+      ctx.beginPath(); ctx.arc(CX, CY, w.r, a + ha, a + 2 * Math.PI - ha); ctx.stroke();
+    });
+
+    // balls
+    balls.forEach(b => {
+      let x = CX + b.x, y = CY + b.y, r = B;
+      if (b.cap >= 0) {
+        const k = Math.min(1, b.cap);
+        x = CX + b.x * (1 - k); y = CY + b.y * (1 - k); r = B * (1 - k);
+        if (r < 0.5) return;
+      }
+      const g = ctx.createRadialGradient(x - r * 0.35, y - r * 0.4, r * 0.1, x, y, r);
+      g.addColorStop(0, '#f2f5f8'); g.addColorStop(0.5, '#8f99a3'); g.addColorStop(1, '#2d3238');
+      ctx.fillStyle = g; ctx.beginPath(); ctx.arc(x, y, r, 0, 6.28); ctx.fill();
+    });
+  }
+
+  let last = performance.now();
+  function loop(now) {
+    update(Math.min(0.033, (now - last) / 1000)); last = now;
+    draw(); requestAnimationFrame(loop);
+  }
+
+  function pt(e) {
+    const r = cv.getBoundingClientRect();
+    return { x: (e.clientX - r.left) * 400 / r.width - CX, y: (e.clientY - r.top) * 400 / r.height - CY };
+  }
+  cv.addEventListener('pointerdown', e => {
+    if (done) return;
+    const p = pt(e), d = Math.hypot(p.x, p.y);
+    let bi = 0, bd = 1e9;
+    walls.forEach((w, i) => { const q = Math.abs(d - w.r); if (q < bd) { bd = q; bi = i; } });
+    sel = bi;
+    dragging = { i: bi, a: Math.atan2(p.y, p.x), moved: 0 };
+    cv.setPointerCapture(e.pointerId);
+  });
+  cv.addEventListener('pointermove', e => {
+    if (!dragging) return;
+    const p = pt(e), a = Math.atan2(p.y, p.x), da = wrap(a - dragging.a);
+    walls[dragging.i].rot += da; dragging.a = a; dragging.moved += Math.abs(da);
+    if (!startT) startT = performance.now();
+  });
+  const end = () => {
+    if (dragging && dragging.moved > 0.05) { turns++; $('turns').textContent = turns; }
+    dragging = null;
+  };
+  cv.addEventListener('pointerup', end);
+  cv.addEventListener('pointercancel', end);
+
+  document.addEventListener('keydown', e => {
+    if (done) return;
+    if (e.key === 'ArrowUp') { e.preventDefault(); sel = (sel + N - 1) % N; }
+    else if (e.key === 'ArrowDown') { e.preventDefault(); sel = (sel + 1) % N; }
+    else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+      e.preventDefault();
+      walls[sel].rot += (e.key === 'ArrowLeft' ? -1 : 1) * 0.12;
+      if (!startT) startT = performance.now();
+      if (!e.repeat) { turns++; $('turns').textContent = turns; }
+    }
+  });
+
+  $('l3').addEventListener('click', () => newGame(3));
+  $('l4').addEventListener('click', () => newGame(4));
+  $('rs').addEventListener('click', () => newGame());
+  newGame(4);
+  requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>
