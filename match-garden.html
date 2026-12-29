@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<title>Match Garden</title>
+<style>
+  :root {
+    --bg: #eaf0e2; --ink: #25301f; --muted: #66735c; --btn: #ffffff; --line: #c5d1b8; --on: #3f8f4a;
+    --back: #5faa5c; --back2: #4a9150; --face: #fffdf3;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #11170f; --ink: #e8f0e2; --muted: #93a28a; --btn: #1b2418; --line: #34422f; --on: #6cc477;
+      --back: #3b7a42; --back2: #2f6636; --face: #26301f;
+    }
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  body {
+    margin: 0; min-height: 100vh; background: var(--bg); color: var(--ink);
+    font-family: Georgia, "Times New Roman", serif;
+    display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 14px 10px 24px;
+    user-select: none; -webkit-user-select: none;
+  }
+  h1 { margin: 0; font-size: 1.7rem; }
+  .stats { display: flex; gap: 20px; color: var(--muted); flex-wrap: wrap; justify-content: center; }
+  .stats b { color: var(--ink); }
+  #board { display: grid; gap: 8px; width: min(96vw, 420px); perspective: 800px; }
+  .card { aspect-ratio: 1; border: 0; padding: 0; background: none; cursor: pointer; position: relative; }
+  .inner { position: absolute; inset: 0; transition: transform .35s; transform-style: preserve-3d; }
+  .card.up .inner, .card.done .inner { transform: rotateY(180deg); }
+  .side {
+    position: absolute; inset: 0; border-radius: 12px; backface-visibility: hidden; -webkit-backface-visibility: hidden;
+    display: flex; align-items: center; justify-content: center;
+  }
+  .back { background: linear-gradient(var(--back), var(--back2)); box-shadow: 0 2px 0 rgba(0,0,0,.25); }
+  .back::after { content: ""; width: 34%; height: 34%; border-radius: 50%; border: 3px solid rgba(255,255,255,.55); }
+  .face { background: var(--face); transform: rotateY(180deg); font-size: clamp(1.8rem, 9vw, 2.8rem); border: 2px solid var(--line); }
+  .card.done .face { border-color: var(--on); background: color-mix(in srgb, var(--on) 18%, var(--face)); }
+  .card:focus-visible { outline: 3px solid var(--on); outline-offset: 2px; border-radius: 12px; }
+  #msg { min-height: 1.5em; font-size: 1.1rem; text-align: center; }
+  .btns { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; }
+  .btns button {
+    font: 1rem Georgia, serif; padding: 9px 16px; border-radius: 8px;
+    border: 1px solid var(--line); background: var(--btn); color: var(--ink); cursor: pointer;
+  }
+  .btns button.sel { background: var(--on); color: #fff; border-color: var(--on); }
+  .btns button:focus-visible { outline: 3px solid var(--on); outline-offset: 2px; }
+</style>
+</head>
+<body>
+  <h1>Match Garden</h1>
+  <div class="stats">
+    <span>Moves: <b id="moves">0</b></span>
+    <span>Time: <b id="time">0</b></span>
+    <span>Best: <b id="best">-</b></span>
+  </div>
+  <div id="board"></div>
+  <div id="msg" aria-live="polite"></div>
+  <div class="btns">
+    <button id="e">Easy</button><button id="n">Normal</button><button id="h">Hard</button><button id="ng">New game</button>
+  </div>
+
+<script>
+(function () {
+  const SYM = ['\uD83C\uDF3B', '\uD83C\uDF37', '\uD83C\uDF44', '\uD83D\uDC1D', '\uD83D\uDC1E', '\uD83E\uDD8B', '\uD83C\uDF35', '\uD83C\uDF40', '\uD83C\uDF53', '\uD83D\uDC0C'];
+  const LV = { e: { c: 4, r: 3 }, n: { c: 4, r: 4 }, h: { c: 5, r: 4 } };
+  const boardEl = document.getElementById('board');
+  const $ = id => document.getElementById(id);
+  let lv = 'n', cards, open, lock, moves, matched, t0, timer, best = {};
+
+  function loadBest() {
+    try { best[lv] = +localStorage.getItem('garden_best_' + lv) || 0; } catch (e) { best[lv] = 0; }
+    $('best').textContent = best[lv] || '-';
+  }
+
+  function newGame(l) {
+    if (l) lv = l;
+    const { c, r } = LV[lv], pairs = c * r / 2;
+    const deck = [];
+    for (let i = 0; i < pairs; i++) deck.push(SYM[i], SYM[i]);
+    for (let i = deck.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [deck[i], deck[j]] = [deck[j], deck[i]]; }
+    clearInterval(timer); timer = null; t0 = 0;
+    open = []; lock = false; moves = 0; matched = 0;
+    boardEl.innerHTML = '';
+    boardEl.style.gridTemplateColumns = 'repeat(' + c + ', 1fr)';
+    cards = deck.map((s, i) => {
+      const b = document.createElement('button');
+      b.className = 'card'; b.setAttribute('aria-label', 'Card ' + (i + 1) + ', face down');
+      b.innerHTML = '<div class="inner"><div class="side back"></div><div class="side face">' + s + '</div></div>';
+      b.addEventListener('click', () => flip(i));
+      boardEl.appendChild(b);
+      return { s, el: b, done: false };
+    });
+    $('moves').textContent = 0; $('time').textContent = 0; $('msg').textContent = 'Find all the pairs';
+    ['e', 'n', 'h'].forEach(k => $(k).classList.toggle('sel', k === lv));
+    loadBest();
+  }
+
+  function flip(i) {
+    const c = cards[i];
+    if (lock || c.done || open.indexOf(i) > -1) return;
+    if (!t0) { t0 = Date.now(); timer = setInterval(() => { $('time').textContent = Math.floor((Date.now() - t0) / 1000); }, 500); }
+    c.el.classList.add('up'); c.el.setAttribute('aria-label', 'Card ' + (i + 1) + ', ' + c.s);
+    open.push(i);
+    if (open.length === 2) {
+      moves++; $('moves').textContent = moves;
+      const [a, b] = open;
+      if (cards[a].s === cards[b].s) {
+        [a, b].forEach(k => { cards[k].done = true; cards[k].el.classList.add('done'); });
+        open = []; matched += 2;
+        try { if (navigator.vibrate) navigator.vibrate(15); } catch (e) {}
+        if (matched === cards.length) win();
+      } else {
+        lock = true;
+        setTimeout(() => {
+          [a, b].forEach(k => { cards[k].el.classList.remove('up'); cards[k].el.setAttribute('aria-label', 'Card ' + (k + 1) + ', face down'); });
+          open = []; lock = false;
+        }, 800);
+      }
+    }
+  }
+
+  function win() {
+    clearInterval(timer);
+    const s = Math.max(1, Math.floor((Date.now() - t0) / 1000));
+    let t = 'All pairs found in ' + moves + ' moves and ' + s + 's!';
+    if (!best[lv] || moves < best[lv]) {
+      best[lv] = moves; $('best').textContent = moves; t += ' New best!';
+      try { localStorage.setItem('garden_best_' + lv, moves); } catch (e) {}
+    }
+    $('msg').textContent = t;
+  }
+
+  ['e', 'n', 'h'].forEach(k => $(k).addEventListener('click', () => newGame(k)));
+  $('ng').addEventListener('click', () => newGame());
+  newGame('n');
+})();
+</script>
+</body>
+</html>

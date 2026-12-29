@@ -1,0 +1,234 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<title>Urchin Reef</title>
+<style>
+  :root {
+    --bg: #e4eef2; --ink: #1c2a33; --muted: #5d6f7a; --btn: #ffffff; --line: #b9cad3; --on: #1f7f9a;
+    --cell: #7fb8cc; --cell2: #5f9db5; --open: #f3ead2; --boom: #e0584a;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0f171c; --ink: #e5eef2; --muted: #8a9ca6; --btn: #1a252c; --line: #31414b; --on: #46b3d1;
+      --cell: #3f7f96; --cell2: #356b80; --open: #2a3a38; --boom: #c4453c;
+    }
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  body {
+    margin: 0; min-height: 100vh; background: var(--bg); color: var(--ink);
+    font-family: Georgia, "Times New Roman", serif;
+    display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 12px 10px 22px;
+    user-select: none; -webkit-user-select: none;
+  }
+  h1 { margin: 0; font-size: 1.6rem; }
+  .stats { display: flex; gap: 18px; color: var(--muted); flex-wrap: wrap; justify-content: center; }
+  .stats b { color: var(--ink); }
+  #board {
+    display: grid; gap: 3px; width: min(96vw, 420px); padding: 6px; border-radius: 12px;
+    background: var(--line); touch-action: manipulation;
+  }
+  .cell {
+    aspect-ratio: 1; border: 0; border-radius: 6px; padding: 0; cursor: pointer;
+    background: linear-gradient(var(--cell), var(--cell2)); color: var(--ink);
+    font: 700 clamp(.9rem, 4.4vw, 1.4rem) Georgia, serif; display: flex; align-items: center; justify-content: center;
+  }
+  .cell.open { background: var(--open); cursor: default; }
+  .cell.flag { color: #ffe27a; font-size: clamp(1rem, 5vw, 1.5rem); }
+  .cell.mine { background: var(--open); color: #b3392f; }
+  .cell.boom { background: var(--boom); color: #fff; }
+  .cell.wrong { background: #8a8f94; text-decoration: line-through; }
+  .cell:focus-visible { outline: 3px solid var(--on); outline-offset: 1px; }
+  #msg { min-height: 1.5em; font-size: 1.1rem; text-align: center; }
+  .btns { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; }
+  .btns button {
+    font: 1rem Georgia, serif; padding: 9px 14px; border-radius: 8px;
+    border: 1px solid var(--line); background: var(--btn); color: var(--ink); cursor: pointer;
+  }
+  .btns button.sel { background: var(--on); color: #fff; border-color: var(--on); }
+  .btns button:focus-visible { outline: 3px solid var(--on); outline-offset: 2px; }
+  p { margin: 0; font-size: .85rem; color: var(--muted); text-align: center; max-width: 420px; }
+</style>
+</head>
+<body>
+  <h1>Urchin Reef</h1>
+  <div class="stats">
+    <span>Urchins left: <b id="left">0</b></span>
+    <span>Time: <b id="time">0</b></span>
+    <span>Best: <b id="best">-</b></span>
+  </div>
+  <div id="board" role="grid" aria-label="Reef"></div>
+  <div id="msg" aria-live="polite"></div>
+  <div class="btns">
+    <button id="easy">Easy</button><button id="med">Medium</button><button id="hard">Hard</button>
+  </div>
+  <div class="btns">
+    <button id="mode">Mode: Dig</button><button id="newg">New reef</button>
+  </div>
+  <p>Clear every safe patch without touching a spiny urchin. Numbers count the urchins next to a patch. Press and hold (or right-click) to place a flag, or switch to Flag mode. Tap a number to clear around it once its flags match.</p>
+
+<script>
+(function () {
+  const LV = { easy: { r: 8, c: 8, m: 9 }, med: { r: 10, c: 10, m: 16 }, hard: { r: 12, c: 12, m: 30 } };
+  const COL = ['', '#2f7fd1', '#2e9e5b', '#d24c4c', '#7a4fd1', '#c27a1a', '#1a9fa8', '#666', '#999'];
+  const boardEl = document.getElementById('board');
+  let lv = 'easy', R, C, M, cells, first, over, flags, opened, mode = 'dig', t0 = 0, timer = null, best = {};
+  const $ = id => document.getElementById(id);
+
+  function loadBest() {
+    try { best[lv] = +localStorage.getItem('reef_best_' + lv) || 0; } catch (e) { best[lv] = 0; }
+    $('best').textContent = best[lv] ? best[lv] + 's' : '-';
+  }
+
+  function newGame(l) {
+    if (l) lv = l;
+    ({ r: R, c: C, m: M } = LV[lv]);
+    clearInterval(timer); timer = null; t0 = 0;
+    first = true; over = false; flags = 0; opened = 0;
+    cells = [];
+    boardEl.innerHTML = '';
+    boardEl.style.gridTemplateColumns = 'repeat(' + C + ', 1fr)';
+    for (let i = 0; i < R * C; i++) {
+      const el = document.createElement('button');
+      el.className = 'cell'; el.dataset.i = i; el.setAttribute('aria-label', 'Patch ' + (i + 1));
+      boardEl.appendChild(el);
+      cells.push({ m: false, r: false, f: false, n: 0, el });
+    }
+    $('left').textContent = M; $('time').textContent = 0; $('msg').textContent = 'Tap a patch to start';
+    ['easy', 'med', 'hard'].forEach(k => $(k).classList.toggle('sel', k === lv));
+    loadBest();
+  }
+
+  const nbrs = i => {
+    const r = Math.floor(i / C), c = i % C, out = [];
+    for (let dr = -1; dr <= 1; dr++) for (let dc = -1; dc <= 1; dc++) {
+      if (!dr && !dc) continue;
+      const rr = r + dr, cc = c + dc;
+      if (rr >= 0 && rr < R && cc >= 0 && cc < C) out.push(rr * C + cc);
+    }
+    return out;
+  };
+
+  function placeMines(safe) {
+    const ban = new Set([safe, ...nbrs(safe)]);
+    const pool = [];
+    for (let i = 0; i < R * C; i++) if (!ban.has(i)) pool.push(i);
+    for (let k = 0; k < M; k++) {
+      const j = Math.floor(Math.random() * pool.length);
+      cells[pool.splice(j, 1)[0]].m = true;
+    }
+    cells.forEach((c, i) => { c.n = nbrs(i).filter(j => cells[j].m).length; });
+  }
+
+  function paint(i) {
+    const c = cells[i], el = c.el;
+    el.className = 'cell'; el.textContent = ''; el.style.color = '';
+    if (c.r) {
+      el.classList.add('open');
+      if (c.n) { el.textContent = c.n; el.style.color = COL[c.n]; }
+    } else if (c.f) { el.classList.add('flag'); el.textContent = '\u2691'; }
+  }
+
+  function startTimer() {
+    t0 = Date.now();
+    timer = setInterval(() => { $('time').textContent = Math.floor((Date.now() - t0) / 1000); }, 500);
+  }
+
+  function reveal(i) {
+    const c = cells[i];
+    if (over || c.r || c.f) return;
+    if (first) { placeMines(i); first = false; startTimer(); $('msg').textContent = ''; }
+    if (c.m) return lose(i);
+    const stack = [i];
+    while (stack.length) {
+      const k = stack.pop(), q = cells[k];
+      if (q.r || q.f) continue;
+      q.r = true; opened++; paint(k);
+      if (q.n === 0) nbrs(k).forEach(j => { if (!cells[j].r) stack.push(j); });
+    }
+    if (opened === R * C - M) win();
+  }
+
+  function chord(i) {
+    const c = cells[i];
+    if (!c.r || !c.n) return;
+    const ns = nbrs(i);
+    if (ns.filter(j => cells[j].f).length === c.n) ns.forEach(j => { if (!cells[j].f && !cells[j].r) reveal(j); });
+  }
+
+  function toggleFlag(i) {
+    const c = cells[i];
+    if (over || c.r || first) return;
+    c.f = !c.f; flags += c.f ? 1 : -1;
+    $('left').textContent = M - flags; paint(i);
+  }
+
+  function lose(hit) {
+    over = true; clearInterval(timer);
+    cells.forEach((c, i) => {
+      if (c.m && !c.f) { c.el.className = 'cell mine'; c.el.textContent = '\u2738'; }
+      else if (!c.m && c.f) { c.el.className = 'cell wrong'; c.el.textContent = '\u2691'; }
+    });
+    cells[hit].el.className = 'cell boom'; cells[hit].el.textContent = '\u2738';
+    $('msg').textContent = 'Ouch! You touched an urchin.';
+    try { if (navigator.vibrate) navigator.vibrate(120); } catch (e) {}
+  }
+
+  function win() {
+    over = true; clearInterval(timer);
+    const s = Math.max(1, Math.floor((Date.now() - t0) / 1000));
+    cells.forEach(c => { if (c.m && !c.f) { c.f = true; c.el.className = 'cell flag'; c.el.textContent = '\u2691'; } });
+    $('left').textContent = 0; $('time').textContent = s;
+    let t = 'Reef cleared in ' + s + 's!';
+    if (!best[lv] || s < best[lv]) {
+      best[lv] = s; $('best').textContent = s + 's'; t += ' New best!';
+      try { localStorage.setItem('reef_best_' + lv, s); } catch (e) {}
+    }
+    $('msg').textContent = t;
+  }
+
+  function tap(i) {
+    if (over) return;
+    const c = cells[i];
+    if (mode === 'flag' && !c.r) toggleFlag(i);
+    else if (c.r) chord(i);
+    else reveal(i);
+  }
+
+  let press = null;
+  boardEl.addEventListener('pointerdown', e => {
+    const el = e.target.closest('.cell');
+    if (!el || over) return;
+    const i = +el.dataset.i;
+    if (e.button === 2) { toggleFlag(i); return; }
+    press = { i, long: false };
+    press.timer = setTimeout(() => {
+      if (!press) return;
+      press.long = true; toggleFlag(press.i);
+      try { if (navigator.vibrate) navigator.vibrate(20); } catch (err) {}
+    }, 420);
+  });
+  function endPress(cancel) {
+    if (!press) return;
+    clearTimeout(press.timer);
+    const p = press; press = null;
+    if (!cancel && !p.long) tap(p.i);
+  }
+  boardEl.addEventListener('pointerup', () => endPress(false));
+  boardEl.addEventListener('pointercancel', () => endPress(true));
+  boardEl.addEventListener('pointerleave', () => endPress(true));
+  boardEl.addEventListener('contextmenu', e => e.preventDefault());
+
+  ['easy', 'med', 'hard'].forEach(k => $(k).addEventListener('click', () => newGame(k)));
+  $('newg').addEventListener('click', () => newGame());
+  $('mode').addEventListener('click', () => {
+    mode = mode === 'dig' ? 'flag' : 'dig';
+    $('mode').textContent = 'Mode: ' + (mode === 'dig' ? 'Dig' : 'Flag');
+    $('mode').classList.toggle('sel', mode === 'flag');
+  });
+  newGame('easy');
+})();
+</script>
+</body>
+</html>
