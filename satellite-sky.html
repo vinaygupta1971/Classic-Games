@@ -1,0 +1,206 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Sky Satellites (offline)</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<style>
+:root{
+  --bg:#0e1a24; --panel:#16273a; --ink:#e8f1f8; --mute:#8aa3b8; --line:#2a4158;
+  --gps:#ffd166; --gal:#4cc9f0; --glo:#ff6b6b; --bds:#9be564;
+}
+@media (prefers-color-scheme: light){
+  :root{--bg:#eaf1f6; --panel:#fff; --ink:#10212e; --mute:#5b7385; --line:#c4d4e0;
+        --gps:#c98a00; --gal:#0b84b5; --glo:#d03a3a; --bds:#4c9a1c;}
+}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--bg);color:var(--ink);
+  font:16px/1.4 -apple-system,"SF Pro Text",system-ui,sans-serif;-webkit-text-size-adjust:100%}
+main{max-width:560px;margin:0 auto;padding:max(14px,env(safe-area-inset-top)) 14px max(20px,env(safe-area-inset-bottom))}
+h1{font-size:20px;margin:6px 0 2px}
+.sub{color:var(--mute);font-size:13px;margin:0 0 12px}
+.big{display:flex;align-items:baseline;gap:10px;margin:8px 0}
+.big b{font-size:64px;line-height:1;font-weight:700;font-variant-numeric:tabular-nums}
+.big span{color:var(--mute)}
+canvas{width:100%;aspect-ratio:1;display:block;background:var(--panel);border-radius:50%;border:1px solid var(--line)}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:12px;margin-top:12px}
+.row{display:flex;justify-content:space-between;align-items:center;padding:6px 0}
+.row+.row{border-top:1px solid var(--line)}
+.dot{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:8px}
+.n{font-variant-numeric:tabular-nums;font-weight:600}
+label{display:block;font-size:13px;color:var(--mute);margin-bottom:4px}
+input[type=range]{width:100%}
+.coords{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px}
+input[type=number]{width:100%;padding:10px;font-size:16px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--ink)}
+button{margin-top:10px;width:100%;padding:12px;font-size:16px;font-weight:600;border:0;border-radius:10px;background:var(--gal);color:#001;}
+button.alt{background:transparent;color:var(--ink);border:1px solid var(--line)}
+#status{font-size:13px;color:var(--mute);margin-top:6px;min-height:18px}
+.note{font-size:12.5px;color:var(--mute);margin-top:14px}
+</style>
+</head>
+<body>
+<main>
+  <h1>Satellites above you</h1>
+  <p class="sub">Offline estimate from nominal GNSS orbits. No internet needed.</p>
+
+  <div class="big"><b id="total">–</b><span>satellites above <span id="maskTxt">10</span>° elevation</span></div>
+
+  <canvas id="sky" width="800" height="800" aria-label="Sky plot"></canvas>
+
+  <div class="panel" id="list"></div>
+
+  <div class="panel">
+    <label>Minimum elevation: <span id="maskTxt2">10</span>°</label>
+    <input id="mask" type="range" min="0" max="45" value="10">
+    <div class="coords">
+      <div><label for="lat">Latitude</label><input id="lat" type="number" step="0.0001" inputmode="decimal"></div>
+      <div><label for="lon">Longitude</label><input id="lon" type="number" step="0.0001" inputmode="decimal"></div>
+    </div>
+    <button id="gps">Use my GPS location</button>
+    <button class="alt" id="apply">Use typed coordinates</button>
+    <div id="status"></div>
+  </div>
+
+  <p class="note">
+    This models ideal GPS, Galileo, GLONASS and BeiDou slots using your position and device clock. Real counts differ with terrain, buildings and which satellites are healthy, and the exact slot positions are approximate, so treat the numbers as a typical expectation, not a measurement.
+    Browsers cannot read the live satellite count from the phone's GNSS chip, and Starlink, Iridium and the satellites behind iPhone Emergency SOS are not included.
+  </p>
+</main>
+
+<script>
+(function(){
+  const D2R = Math.PI/180, MU = 398600.4418, RE = 6371, W_E = 7.2921159e-5;
+
+  // Nominal Walker-style constellations: a (km), inclination, planes, sats per plane
+  const CONS = [
+    {name:"GPS",           a:26560, inc:55.0, P:6, S:4, color:"--gps"},
+    {name:"Galileo",       a:29600, inc:56.0, P:3, S:8, color:"--gal"},
+    {name:"GLONASS",       a:25508, inc:64.8, P:3, S:8, color:"--glo"},
+    {name:"BeiDou (MEO)",  a:27906, inc:55.0, P:3, S:8, color:"--bds"}
+  ];
+
+  let lat = null, lon = null, mask = 10;
+  const $ = id => document.getElementById(id);
+
+  function julian(d){ return d.getTime()/86400000 + 2440587.5; }
+  function gmst(jd){
+    let g = 280.46061837 + 360.98564736629*(jd-2451545.0);
+    return ((g%360)+360)%360 * D2R;
+  }
+
+  function compute(now){
+    const jd = julian(now);
+    const t = (jd-2451545.0)*86400;           // seconds since J2000
+    const th = gmst(jd);
+    const cT = Math.cos(th), sT = Math.sin(th);
+    const la = lat*D2R, lo = lon*D2R;
+    const up = [Math.cos(la)*Math.cos(lo), Math.cos(la)*Math.sin(lo), Math.sin(la)];
+    const east = [-Math.sin(lo), Math.cos(lo), 0];
+    const north = [-Math.sin(la)*Math.cos(lo), -Math.sin(la)*Math.sin(lo), Math.cos(la)];
+    const obs = up.map(v=>v*RE);
+    const out = [];
+
+    CONS.forEach((c,ci)=>{
+      const n = Math.sqrt(MU/(c.a**3));
+      const inc = c.inc*D2R, cI = Math.cos(inc), sI = Math.sin(inc);
+      for(let p=0;p<c.P;p++){
+        const raan = p*2*Math.PI/c.P;
+        for(let s=0;s<c.S;s++){
+          const u = s*2*Math.PI/c.S + p*2*Math.PI/(c.P*c.S) + n*t;
+          const cu = Math.cos(u), su = Math.sin(u);
+          const cR = Math.cos(raan), sR = Math.sin(raan);
+          // ECI
+          const x = c.a*(cR*cu - sR*su*cI);
+          const y = c.a*(sR*cu + cR*su*cI);
+          const z = c.a*(su*sI);
+          // ECEF
+          const X =  cT*x + sT*y, Y = -sT*x + cT*y, Z = z;
+          const d = [X-obs[0], Y-obs[1], Z-obs[2]];
+          const r = Math.hypot(d[0],d[1],d[2]);
+          const el = Math.asin((d[0]*up[0]+d[1]*up[1]+d[2]*up[2])/r)/D2R;
+          if(el >= 0){
+            let az = Math.atan2(d[0]*east[0]+d[1]*east[1]+d[2]*east[2],
+                                d[0]*north[0]+d[1]*north[1]+d[2]*north[2])/D2R;
+            az = (az+360)%360;
+            out.push({ci, el, az});
+          }
+        }
+      }
+    });
+    return out;
+  }
+
+  function css(v){ return getComputedStyle(document.documentElement).getPropertyValue(v).trim(); }
+
+  function draw(sats){
+    const cv = $("sky"), g = cv.getContext("2d");
+    const W = cv.width, c = W/2, R = W/2 - 50;
+    g.clearRect(0,0,W,W);
+    g.strokeStyle = css("--line"); g.fillStyle = css("--mute"); g.lineWidth = 2;
+    g.font = "26px -apple-system, sans-serif"; g.textAlign = "center"; g.textBaseline = "middle";
+    [0,30,60].forEach(e=>{ g.beginPath(); g.arc(c,c,R*(90-e)/90,0,7); g.stroke(); });
+    // mask ring
+    g.save(); g.setLineDash([10,8]); g.strokeStyle = css("--ink"); g.globalAlpha = .5;
+    g.beginPath(); g.arc(c,c,R*(90-mask)/90,0,7); g.stroke(); g.restore();
+    g.beginPath(); g.moveTo(c-R,c); g.lineTo(c+R,c); g.moveTo(c,c-R); g.lineTo(c,c+R); g.stroke();
+    g.fillText("N",c,22); g.fillText("S",c,W-22); g.fillText("E",W-22,c); g.fillText("W",22,c);
+
+    sats.forEach(s=>{
+      const r = R*(90-s.el)/90, a = s.az*D2R;
+      const x = c + r*Math.sin(a), y = c - r*Math.cos(a);
+      const ok = s.el >= mask;
+      g.globalAlpha = ok ? 1 : .35;
+      g.fillStyle = css(CONS[s.ci].color);
+      g.beginPath(); g.arc(x,y,ok?15:10,0,7); g.fill();
+    });
+    g.globalAlpha = 1;
+  }
+
+  function render(){
+    if(lat==null||lon==null){ return; }
+    const sats = compute(new Date());
+    const vis = sats.filter(s=>s.el>=mask);
+    $("total").textContent = vis.length;
+    $("maskTxt").textContent = $("maskTxt2").textContent = mask;
+    $("list").innerHTML = CONS.map((c,i)=>{
+      const k = vis.filter(s=>s.ci===i).length;
+      return `<div class="row"><span><span class="dot" style="background:var(${c.color})"></span>${c.name}</span><span class="n">${k}</span></div>`;
+    }).join("");
+    draw(sats);
+  }
+
+  function setPos(la,lo,msg){
+    lat = Math.max(-90,Math.min(90,la)); lon = ((lo+540)%360)-180;
+    $("lat").value = lat.toFixed(4); $("lon").value = lon.toFixed(4);
+    $("status").textContent = msg;
+    try{ localStorage.setItem("pos", JSON.stringify([lat,lon])); }catch(e){}
+    render();
+  }
+
+  $("gps").onclick = ()=>{
+    if(!navigator.geolocation){ $("status").textContent = "Location is not available here. Type coordinates instead."; return; }
+    $("status").textContent = "Getting location…";
+    navigator.geolocation.getCurrentPosition(
+      p=>setPos(p.coords.latitude,p.coords.longitude,"Location from device GPS."),
+      e=>{ $("status").textContent = "Location blocked or unavailable. Type your coordinates instead."; },
+      {enableHighAccuracy:true,timeout:20000,maximumAge:60000});
+  };
+  $("apply").onclick = ()=>{
+    const la = parseFloat($("lat").value), lo = parseFloat($("lon").value);
+    if(isNaN(la)||isNaN(lo)){ $("status").textContent = "Enter both latitude and longitude."; return; }
+    setPos(la,lo,"Using typed coordinates.");
+  };
+  $("mask").oninput = e=>{ mask = +e.target.value; render(); };
+
+  // start: saved position, else try GPS, else show a default
+  let saved = null;
+  try{ saved = JSON.parse(localStorage.getItem("pos")); }catch(e){}
+  if(saved){ setPos(saved[0],saved[1],"Using last saved position."); }
+  else { setPos(0,0,"Tap “Use my GPS location” or type coordinates."); $("gps").click(); }
+
+  setInterval(render, 1000);
+})();
+</script>
+</body>
+</html>
